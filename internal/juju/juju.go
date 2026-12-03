@@ -196,6 +196,12 @@ func (j *JujuHandler) writeCredentials() error {
 // bootstrap iterates over the set of configured providers, and bootstraps each of
 // them in parallel with a unique controller name.
 func (j *JujuHandler) bootstrap() error {
+	if slices.ContainsFunc(j.providers, providers.Provider.Bootstrap) {
+		if err := j.ensureClientKey(); err != nil {
+			return err
+		}
+	}
+
 	var eg errgroup.Group
 
 	for _, provider := range j.providers {
@@ -207,6 +213,55 @@ func (j *JujuHandler) bootstrap() error {
 	}
 
 	return nil
+}
+
+// clientKeyDir is where Juju keeps the SSH key pair that the client uses to
+// reach the machines it provisions, relative to the user's home directory.
+var clientKeyDir = path.Join(".local", "share", "juju", "ssh")
+
+// clientKeyNames are the names of the private key in the client key pair that
+// Juju generates: Juju 4 generates an Ed25519 key, and Juju 3 an RSA key. Juju
+// uses any complete pair it finds, so either one means there is nothing to do.
+var clientKeyNames = []string{"juju_id_ed25519", "juju_id_rsa"}
+
+// ensureClientKey makes sure that Juju's client SSH key pair exists before the
+// providers are bootstrapped in parallel.
+//
+// Every juju command generates the pair when it is missing, as it starts up.
+// Nothing stops two juju processes from doing that at the same time, so
+// parallel bootstraps on a machine without the pair can each write their own
+// key over the other's, and leave a private key that doesn't match the public
+// key. The bootstrap of a machine controller then fails, because it can't SSH
+// to the machine it creates. Running a single juju command first creates the
+// pair once, the same way Juju always does.
+func (j *JujuHandler) ensureClientKey() error {
+	for _, name := range clientKeyNames {
+		if j.clientKeyPairExists(name) {
+			slog.Debug("Juju client SSH key found", "key", path.Join(clientKeyDir, name))
+			return nil
+		}
+	}
+
+	slog.Debug("Creating the Juju client SSH key")
+
+	cmd := system.NewCommandAs(j.system.User().Username, "", "juju", []string{"version"})
+	if _, err := j.system.Run(cmd); err != nil {
+		return fmt.Errorf("failed to create the Juju client SSH key: %w", err)
+	}
+
+	return nil
+}
+
+// clientKeyPairExists reports whether both the private and public halves of the
+// named client key pair exist.
+func (j *JujuHandler) clientKeyPairExists(name string) bool {
+	keyPath := path.Join(clientKeyDir, name)
+	for _, p := range []string{keyPath, keyPath + ".pub"} {
+		if _, err := system.ReadHomeDirFile(j.system, p); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // bootstrapProvider bootstraps one specific provider.

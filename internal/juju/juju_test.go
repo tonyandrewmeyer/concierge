@@ -119,6 +119,7 @@ func TestJujuHandlerCommandsPresets(t *testing.T) {
 			preset: "machine",
 			expectedCommands: []string{
 				"snap install juju",
+				"sudo -u test-user juju version",
 				"sudo -u test-user juju show-controller concierge-lxd",
 				"sudo -u test-user -g lxd juju bootstrap localhost concierge-lxd --verbose --model-default automatically-retry-hooks=false --model-default test-mode=true",
 				"sudo -u test-user juju show-controller concierge-lxd --format json",
@@ -131,6 +132,7 @@ func TestJujuHandlerCommandsPresets(t *testing.T) {
 			preset: "microk8s",
 			expectedCommands: []string{
 				"snap install juju",
+				"sudo -u test-user juju version",
 				"sudo -u test-user juju show-controller concierge-microk8s",
 				"sudo -u test-user -g snap_microk8s juju bootstrap microk8s concierge-microk8s --verbose --model-default automatically-retry-hooks=false --model-default test-mode=true --config bootstrap-timeout=1800",
 				"sudo -u test-user juju show-controller concierge-microk8s --format json",
@@ -143,6 +145,7 @@ func TestJujuHandlerCommandsPresets(t *testing.T) {
 			preset: "k8s",
 			expectedCommands: []string{
 				"snap install juju",
+				"sudo -u test-user juju version",
 				"sudo -u test-user juju show-controller concierge-k8s",
 				"sudo -u test-user juju bootstrap k8s concierge-k8s --verbose --model-default automatically-retry-hooks=false --model-default test-mode=true --bootstrap-constraints root-disk=2G --config bootstrap-timeout=1800",
 				"sudo -u test-user juju show-controller concierge-k8s --format json",
@@ -369,6 +372,7 @@ func TestJujuHandlerWithControllerName(t *testing.T) {
 
 	expectedCommands := []string{
 		"snap install juju",
+		"sudo -u test-user juju version",
 		"sudo -u test-user juju show-controller dev-mirror",
 		"sudo -u test-user -g lxd juju bootstrap localhost dev-mirror --verbose",
 		"sudo -u test-user juju show-controller dev-mirror --format json",
@@ -523,6 +527,7 @@ func TestJujuBootstrapExistingControllerSameCloud(t *testing.T) {
 
 	expectedCommands := []string{
 		"snap install juju",
+		"sudo -u test-user juju version",
 		"sudo -u test-user juju show-controller concierge-lxd",
 		"sudo -u test-user juju show-controller concierge-lxd --format json",
 	}
@@ -891,6 +896,7 @@ func TestJujuHandlerWithAgentVersion(t *testing.T) {
 
 	expectedCommands := []string{
 		"snap install juju",
+		"sudo -u test-user juju version",
 		"sudo -u test-user juju show-controller concierge-lxd",
 		"sudo -u test-user -g lxd juju bootstrap localhost concierge-lxd --verbose --agent-version 3.6.2 --model-default automatically-retry-hooks=false --model-default test-mode=true",
 		"sudo -u test-user juju show-controller concierge-lxd --format json",
@@ -931,6 +937,7 @@ func TestJujuHandlerWithExtraBootstrapArgs(t *testing.T) {
 
 	expectedCommands := []string{
 		"snap install juju",
+		"sudo -u test-user juju version",
 		"sudo -u test-user juju show-controller concierge-lxd",
 		"sudo -u test-user -g lxd juju bootstrap localhost concierge-lxd --verbose --model-default automatically-retry-hooks=false --model-default test-mode=true --config idle-connection-timeout=90s",
 		"sudo -u test-user juju show-controller concierge-lxd --format json",
@@ -1065,5 +1072,154 @@ func TestJujuInstallSkipSnapRefresh(t *testing.T) {
 	}
 	if len(system.StoreLookups) != 0 {
 		t.Fatalf("expected no snap store lookups, got: %v", system.StoreLookups)
+	}
+}
+
+// setupHandlerWithLXDAndK8s returns a handler that bootstraps both the LXD and
+// k8s providers, neither of which has a controller yet.
+func setupHandlerWithLXDAndK8s() (*system.MockSystem, *JujuHandler) {
+	cfg := &config.Config{}
+	cfg.Providers.LXD.Enable = true
+	cfg.Providers.LXD.Bootstrap = true
+	cfg.Providers.K8s.Enable = true
+	cfg.Providers.K8s.Bootstrap = true
+
+	system := system.NewMockSystem()
+	for _, name := range []string{"concierge-lxd", "concierge-k8s"} {
+		system.MockCommandReturn(
+			"sudo -u test-user juju show-controller "+name,
+			[]byte("ERROR controller "+name+" not found"),
+			fmt.Errorf("Test error"),
+		)
+	}
+
+	ps := []providers.Provider{providers.NewLXD(system, cfg), providers.NewK8s(system, cfg)}
+	return system, NewJujuHandler(cfg, system, ps)
+}
+
+// mockClientKeyPair adds both halves of the named client key pair to the mocked
+// filesystem.
+func mockClientKeyPair(system *system.MockSystem, name string) {
+	keyPath := path.Join(os.TempDir(), ".local", "share", "juju", "ssh", name)
+	system.MockFile(keyPath, []byte("private key"))
+	system.MockFile(keyPath+".pub", []byte("public key"))
+}
+
+// TestJujuBootstrapCreatesClientKeyFirst ensures that, with no client key, a
+// single juju command creates it before any provider is bootstrapped, so the
+// parallel bootstraps don't each generate their own.
+func TestJujuBootstrapCreatesClientKeyFirst(t *testing.T) {
+	system, handler := setupHandlerWithLXDAndK8s()
+
+	if err := handler.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The key is created straight after Juju is installed, so before either
+	// provider is checked or bootstrapped.
+	keyCommand := "sudo -u test-user juju version"
+	if n := slices.Index(system.ExecutedCommands, keyCommand); n != 1 {
+		t.Fatalf("expected %q straight after installing Juju, got: %v", keyCommand, system.ExecutedCommands)
+	}
+
+	count := 0
+	for _, c := range system.ExecutedCommands {
+		if c == keyCommand {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected %q to run once, ran %d times: %v", keyCommand, count, system.ExecutedCommands)
+	}
+
+	bootstraps := 0
+	for _, c := range system.ExecutedCommands {
+		if strings.Contains(c, "juju bootstrap") {
+			bootstraps++
+		}
+	}
+	if bootstraps != 2 {
+		t.Fatalf("expected both providers to be bootstrapped, got: %v", system.ExecutedCommands)
+	}
+}
+
+// TestJujuBootstrapKeepsExistingClientKey ensures that an existing client key
+// pair, from Juju 4 or Juju 3, is left alone.
+func TestJujuBootstrapKeepsExistingClientKey(t *testing.T) {
+	for _, name := range clientKeyNames {
+		t.Run(name, func(t *testing.T) {
+			system, handler := setupHandlerWithLXDAndK8s()
+			mockClientKeyPair(system, name)
+
+			if err := handler.Prepare(); err != nil {
+				t.Fatal(err)
+			}
+
+			if slices.Contains(system.ExecutedCommands, "sudo -u test-user juju version") {
+				t.Fatalf("expected no command to create the key, got: %v", system.ExecutedCommands)
+			}
+			for f := range system.CreatedFiles {
+				if strings.Contains(f, path.Join("juju", "ssh")) {
+					t.Fatalf("expected the key to be left alone, but %q was written", f)
+				}
+			}
+		})
+	}
+}
+
+// TestJujuBootstrapCreatesClientKeyWhenHalfMissing ensures that a public key
+// without its private key doesn't count as a key pair, since Juju would
+// generate a new pair in that case too.
+func TestJujuBootstrapCreatesClientKeyWhenHalfMissing(t *testing.T) {
+	system, handler := setupHandlerWithLXDAndK8s()
+	keyPath := path.Join(os.TempDir(), ".local", "share", "juju", "ssh", "juju_id_ed25519")
+	system.MockFile(keyPath+".pub", []byte("public key"))
+
+	if err := handler.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Contains(system.ExecutedCommands, "sudo -u test-user juju version") {
+		t.Fatalf("expected the key to be created, got: %v", system.ExecutedCommands)
+	}
+}
+
+// TestJujuBootstrapClientKeyFailure ensures that failing to create the client
+// key is reported, and that no provider is bootstrapped without it.
+func TestJujuBootstrapClientKeyFailure(t *testing.T) {
+	system, handler := setupHandlerWithLXDAndK8s()
+	system.MockCommandReturn("sudo -u test-user juju version", []byte("ERROR boom"), fmt.Errorf("Test error"))
+
+	err := handler.Prepare()
+	if err == nil {
+		t.Fatal("expected an error when the client key can't be created")
+	}
+	if !strings.Contains(err.Error(), "failed to create the Juju client SSH key") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, c := range system.ExecutedCommands {
+		if strings.Contains(c, "show-controller") || strings.Contains(c, "juju bootstrap") {
+			t.Fatalf("expected no bootstrap after the key failed, got: %v", system.ExecutedCommands)
+		}
+	}
+}
+
+// TestJujuBootstrapNoClientKeyWithoutBootstrap ensures that the client key is
+// not created when no provider is bootstrapped.
+func TestJujuBootstrapNoClientKeyWithoutBootstrap(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Providers.LXD.Enable = true
+	cfg.Providers.LXD.Bootstrap = false
+
+	system := system.NewMockSystem()
+	handler := NewJujuHandler(cfg, system, []providers.Provider{providers.NewLXD(system, cfg)})
+
+	if err := handler.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+
+	if slices.Contains(system.ExecutedCommands, "sudo -u test-user juju version") {
+		t.Fatalf("expected no command to create the key, got: %v", system.ExecutedCommands)
 	}
 }

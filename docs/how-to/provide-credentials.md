@@ -30,11 +30,13 @@ project-id: example
 
 ## Extract credentials from Juju
 
-If you already have credentials in `~/.local/share/juju/credentials.yaml`, extract the block you need with `yq`:
+If you already have credentials in `~/.local/share/juju/credentials.yaml`, extract the block you need with [`yq`](https://github.com/mikefarah/yq). For example, install it with `sudo snap install yq`.
+
+The `yq` snap can't open files in hidden directories such as `~/.local`, so pass the file to `yq` on standard input:
 
 ```bash
 yq -r '.credentials.google.mycred' \
-  ~/.local/share/juju/credentials.yaml > google-creds.yaml
+  < ~/.local/share/juju/credentials.yaml > google-creds.yaml
 ```
 
 ## Provide credentials to Concierge
@@ -56,9 +58,9 @@ sudo concierge prepare -c concierge.yaml \
   --google-credential-file /home/ubuntu/google-creds.yaml
 ```
 
-Or through an environment variable:
+Or through an environment variable. By default, `sudo` doesn't pass your environment variables to the command, so set the variable after `sudo`:
 
 ```bash
-export CONCIERGE_GOOGLE_CREDENTIAL_FILE=/home/ubuntu/google-creds.yaml
-sudo concierge prepare -c concierge.yaml
+sudo CONCIERGE_GOOGLE_CREDENTIAL_FILE=/home/ubuntu/google-creds.yaml \
+  concierge prepare -c concierge.yaml
 ```

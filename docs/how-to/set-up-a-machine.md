@@ -21,8 +21,10 @@ sudo concierge prepare -p dev
 
 The other presets are listed in {ref}`reference-presets`. If none of them fit, see {ref}`how-to-write-a-custom-config`.
 
-Check what Concierge installed:
+Check that Concierge finished:
 
 ```bash
 sudo concierge status
 ```
+
+The command prints `succeeded` when the machine is ready. While `prepare` is still running, it prints `provisioning`, and if `prepare` failed, it prints `failed`.

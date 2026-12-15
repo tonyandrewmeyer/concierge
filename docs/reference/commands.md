@@ -77,7 +77,7 @@ Restore removes everything Concierge would install, regardless of whether it was
 
 ## `concierge status`
 
-Report the status of Concierge on the machine — which providers are up, which Juju controllers are bootstrapped, and which snaps and packages are installed. Must be run as root.
+Report the status of Concierge on the machine: `provisioning`, `succeeded`, or `failed`. Must be run as root.
 
 ```
 sudo concierge status
